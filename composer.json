@@ -1,6 +1,14 @@
 {
     "name": "brunoscode/laravel-ts-annotations",
     "description": "Write raw TypeScript types in PHP attributes and generate .ts files with an Artisan command.",
+    "keywords": [
+        "BrunosCode",
+        "laravel",
+        "laravel-ts-annotations",
+        "typescript",
+        "annotations"
+    ],
+    "homepage": "https://github.com/BrunosCode/LaravelTsAnnotations",
     "type": "library",
     "license": "MIT",
     "authors": [

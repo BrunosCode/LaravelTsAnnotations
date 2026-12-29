@@ -1,243 +1,76 @@
-# Contributing to laravel-ts-annotations
+# Contributing
 
-Grazie per l'interesse nel contribuire! Questa guida copre tutto ciò che serve per lavorare sul pacchetto in locale, aprire issue e proporre modifiche.
+How to work on `laravel-ts-annotations` locally, open an issue and propose a change.
 
----
+## Setup
 
-## Indice
-
-- [Setup dell'ambiente](#setup-dellambiente)
-- [Struttura del progetto](#struttura-del-progetto)
-- [Eseguire i test](#eseguire-i-test)
-- [Workflow per contribuire](#workflow-per-contribuire)
-- [Convenzioni di codice](#convenzioni-di-codice)
-- [Aprire una issue](#aprire-una-issue)
-- [Aprire una pull request](#aprire-una-pull-request)
-- [Roadmap e aree aperte](#roadmap-e-aree-aperte)
-
----
-
-## Setup dell'ambiente
-
-**Requisiti:**
-- PHP 8.1+
-- Composer 2.x
+You need PHP 8.2+ and Composer 2.
 
 ```bash
-# Clona il repository
-git clone https://github.com/brunoscode/laravel-ts-annotations.git
-cd laravel-ts-annotations
-
-# Installa le dipendenze di sviluppo
+git clone https://github.com/BrunosCode/LaravelTsAnnotations.git
+cd LaravelTsAnnotations
 composer install
 ```
 
-Per testare il pacchetto all'interno di un progetto Laravel reale, aggiungi un repository locale nel `composer.json` del progetto:
+To try your copy in a Laravel app, add it to the `composer.json` of the app as a path repository, then run `composer update brunoscode/laravel-ts-annotations`:
 
 ```json
 "repositories": [
-    {
-        "type": "path",
-        "url": "../laravel-ts-annotations"
-    }
+    { "type": "path", "url": "../LaravelTsAnnotations" }
 ],
 "require": {
     "brunoscode/laravel-ts-annotations": "@dev"
 }
 ```
 
-Poi esegui `composer update brunoscode/laravel-ts-annotations`.
+## How It Works
 
----
+`ts:generate` runs three steps:
 
-## Struttura del progetto
+| Step | Class | What it does |
+|------|-------|--------------|
+| 1 | `Scanner\PhpFileScanner` | Finds the PHP files in the configured paths and reads the class names with the tokenizer, without loading the files |
+| 2 | `Parser\AttributeParser` | Reads `#[TS]`, `#[TSEnum]` and `#[TSType]` through reflection and groups the TypeScript by output file |
+| 3 | `Writer\TypeScriptFileWriter` | Writes the `.ts` file: replaces only the section between the markers, or appends it when there are none |
 
-```
-laravel-ts-annotations/
-│
-├── src/
-│   ├── Attributes/
-│   │   ├── TS.php                    # #[TS(...)] — TypeScript verbatim su classe o metodo
-│   │   ├── TSEnum.php                # #[TSEnum] — enum TS auto-generato da PHP enum
-│   │   └── TSType.php                # #[TSType] — type alias TS inferito dalle property PHP
-│   │
-│   ├── Scanner/
-│   │   └── PhpFileScanner.php        # Scansiona le directory e ricava i FQCN
-│   │                                 # dei file PHP usando il tokenizer, senza
-│   │                                 # fare require delle classi
-│   │
-│   ├── Parser/
-│   │   ├── AttributeParser.php       # Legge #[TS], #[TSEnum], #[TSType] via Reflection
-│   │   │                             # e raggruppa i body per chiave di output
-│   │   └── PhpToTsTypeMapper.php     # Mappa i tipi PHP nativi nei corrispettivi TypeScript
-│   │
-│   ├── Writer/
-│   │   └── TypeScriptFileWriter.php  # Scrive il .ts gestendo i marcatori:
-│   │                                 # preserva tutto fuori dai marcatori,
-│   │                                 # sostituisce solo la sezione generata
-│   │
-│   ├── Commands/
-│   │   └── GenerateTypesCommand.php  # Comando Artisan `ts:generate`
-│   │
-│   └── TsAnnotationsServiceProvider.php
-│
-├── config/
-│   └── ts-annotations.php            # Config pubblicabile con vendor:publish
-│
-├── tests/
-│   ├── TestCase.php                  # Base con Orchestra Testbench
-│   ├── Fixtures/
-│   │   ├── UserResource.php          # Classe con #[TS] (livello classe)
-│   │   ├── UserController.php        # Classe con #[TS] (livello metodo)
-│   │   ├── UserData.php              # DTO con #[TSType] e promoted constructor params
-│   │   ├── ProductData.php           # Classe con #[TSType] e property regolari
-│   │   ├── StatusEnum.php            # Enum string-backed con #[TSEnum]
-│   │   ├── PriorityEnum.php          # Enum int-backed con #[TSEnum]
-│   │   └── DirectionEnum.php         # Enum unit (senza backing type) con #[TSEnum]
-│   ├── Unit/
-│   │   ├── WriterTest.php            # Test isolati sulla logica del Writer
-│   │   ├── AttributeParserTest.php   # Test su #[TS] (classe e metodi)
-│   │   ├── EnumParserTest.php        # Test su #[TSEnum]
-│   │   └── TSTypeParserTest.php      # Test su #[TSType]
-│   └── Feature/
-│       └── GenerateTypesCommandTest.php  # Test end-to-end del comando Artisan
-│
-└── .github/
-    └── workflows/
-        └── tests.yml                 # CI: matrice PHP 8.1–8.4 × Laravel 10–12
-```
+- `#[TS]` is written as given, from classes and from methods of any visibility.
+- `#[TSEnum]` uses the backing values. The cases of a unit enum get their own name as the value.
+- `#[TSType]` reads the public, non-static properties declared in the class, not the inherited ones. `Parser\PhpToTsTypeMapper` translates the PHP types.
 
-### Flusso dati
-
-```
-ts:generate
-    │
-    ├── PhpFileScanner::scan(paths)
-    │       Ricerca ricorsiva dei .php → estrazione FQCN con token_get_all()
-    │
-    ├── AttributeParser::parse(fqcns)
-    │       ReflectionClass per ogni FQCN:
-    │         • #[TS]      → body verbatim (classe o metodo)
-    │         • #[TSEnum]  → body generato da ReflectionEnum::getCases()
-    │         • #[TSType]  → body generato da ReflectionProperty (public, non-static)
-    │                        con PhpToTsTypeMapper per la traduzione dei tipi
-    │       Risultato: [ 'default' => [['class' => ..., 'body' => ...], ...] ]
-    │
-    └── TypeScriptFileWriter::write(path, entries, imports)
-            Se file non esiste   → crea con blocco generato
-            Se marcatori trovati → sostituisce solo la sezione tra essi
-            Se no marcatori      → appende in fondo
-```
-
-### Logica di generazione per `#[TSEnum]`
-
-`AttributeParser::generateEnumBody()` usa `ReflectionEnum`:
-- Enum backed string → `CaseName = 'backing_value',`
-- Enum backed int → `CaseName = backing_value,` (senza apici)
-- Enum unit (nessun tipo) → `CaseName = 'CaseName',`
-
-### Logica di generazione per `#[TSType]`
-
-`AttributeParser::generateTypeBody()` raccoglie le property public non-static dichiarate nella classe (escluse quelle ereditate). Per ogni property:
-- Il tipo PHP viene tradotto tramite `PhpToTsTypeMapper::map()`
-- Le property `readonly` ricevono il modificatore `readonly` anche in TypeScript
-- Il parametro opzionale `name` di `#[TSType]` sovrascrive il nome breve della classe
-
----
-
-## Eseguire i test
+## Tests
 
 ```bash
-# Suite completa
-vendor/bin/phpunit
+composer test
 
-# Solo i test unitari
+# One suite, or one test
 vendor/bin/phpunit --testsuite Unit
-
-# Solo i test di feature
-vendor/bin/phpunit --testsuite Feature
-
-# Un singolo test
-vendor/bin/phpunit --filter test_replaces_generated_section_preserving_manual_content
-
-# Con output verboso
-vendor/bin/phpunit --testdox
+vendor/bin/phpunit --filter test_name
 ```
 
-Per testare contro una versione specifica di Laravel (come fa la CI):
+To test against one Laravel version, as CI does (Testbench 10 for Laravel 12, 11 for Laravel 13):
 
 ```bash
-composer require "laravel/framework:^11.0" "orchestra/testbench:^9.0" --no-update
+composer require "laravel/framework:^12.0" "orchestra/testbench:^10.0" --no-update
 composer update --prefer-stable
-vendor/bin/phpunit
+composer test
 ```
 
----
+CI covers PHP 8.2 to 8.5 on Laravel 12, and PHP 8.3 to 8.5 on Laravel 13.
 
-## Workflow per contribuire
+## Conventions
 
-1. **Apri una issue** prima di iniziare a lavorare su feature significative, così possiamo discutere l'approccio.
-2. **Fai un fork** del repository e crea un branch dedicato:
-   ```bash
-   git checkout -b feat/nome-feature
-   # oppure
-   git checkout -b fix/nome-bug
-   ```
-3. **Scrivi i test prima** del codice quando possibile — segui lo stile dei test esistenti.
-4. **Assicurati che tutti i test passino** prima di aprire la PR:
-   ```bash
-   vendor/bin/phpunit
-   ```
-5. **Apri la pull request** verso il branch `main` con una descrizione chiara di cosa fa e perché.
+- Code style is Laravel Pint, applied by CI.
+- One class per file, with descriptive names.
+- No runtime dependencies besides `illuminate/console` and `illuminate/support`.
+- New type mappings go in the `SCALARS` or `CLASS_OVERRIDES` constants of `PhpToTsTypeMapper`, not in `AttributeParser`.
+- A change in behaviour comes with a test, and with the README and the Boost skill updated.
 
----
+## Issues
 
-## Convenzioni di codice
+For a bug, include the PHP and Laravel versions, the attribute or PHP type involved, and the actual and expected output. A minimal class that reproduces it helps most.
 
-- **PSR-12** per la formattazione PHP.
-- **Nomi descrittivi** per classi, metodi e variabili — evita abbreviazioni.
-- **Un file, una classe** — non mettere più classi nello stesso file.
-- **Docblock** sui metodi pubblici con i tipi dei parametri e del ritorno, specialmente sulle API pubbliche del pacchetto.
-- **Nessuna dipendenza esterna** oltre a `illuminate/console` e `illuminate/support` — il pacchetto deve restare leggero.
-- Nella `TypeScriptFileWriter`, il corpo TypeScript va sempre passato attraverso `normalizeBody()` prima di scriverlo — non scrivere mai il raw body direttamente.
-- In `PhpToTsTypeMapper`, aggiungi nuove mappature nelle costanti `SCALARS` o `CLASS_OVERRIDES` — non disperdere la logica di mapping nei metodi dell'`AttributeParser`.
+For a feature, describe the problem first, then how you would like to use it. Please open an issue before you work on a large change.
 
----
+## Pull Requests
 
-## Aprire una issue
-
-Usa i template GitHub quando disponibili. In ogni caso, includi sempre:
-
-**Per bug:**
-- Versione PHP e Laravel in uso
-- L'attributo o il tipo PHP che causa il problema
-- L'output attuale e quello atteso
-- Se possibile, un caso riproducibile minimale
-
-**Per feature request:**
-- Problema che vuoi risolvere
-- Proposta di API (come verrebbe usato il pacchetto con la nuova feature)
-- Alternative considerate
-
----
-
-## Aprire una pull request
-
-La descrizione della PR deve contenere:
-
-- **Cosa fa** — un paragrafo chiaro sul comportamento introdotto o modificato
-- **Perché** — il problema che risolve o la feature che aggiunge
-- **Come testarlo** — i passi per verificare manualmente il comportamento, se rilevante
-- **Breaking changes** — segnala esplicitamente qualsiasi modifica che rompe la compatibilità con versioni precedenti
-
-La CI esegue i test su tutte le combinazioni supportate di PHP e Laravel. Tutte le combinazioni devono risultare verdi prima del merge.
-
----
-
-## Roadmap e aree aperte
-
-Queste sono le aree dove i contributi sono particolarmente benvenuti:
-
-- **`--watch` flag** — rigenerazione automatica all'aggiornamento di un file PHP.
-- **`#[TSHide]`** — attributo companion per escludere singole property dalla generazione di `#[TSType]`.
-- **Supporto PHPDoc** — leggere `@var` e `@property` per tipi più ricchi in `#[TSType]` (es. `array<string>` → `string[]`).
+Open them against `main`, from a `feat/…` or `fix/…` branch. Say what changes and why, and point out any breaking change. CI must be green on every combination.
